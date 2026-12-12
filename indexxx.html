@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="ckb" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="کوردستان">
+<title>نەخشەی کوردستانی گەورە</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  html, body { margin:0; height:100%; }
+  #map { position:absolute; inset:0; }
+  .lbl { background:none; border:none; white-space:nowrap; text-align:center;
+         font: 600 13px/1 system-ui, "Noto Naskh Arabic", sans-serif; color:#222;
+         text-shadow: -1px -1px 0 #fff, 1px -1px 0 #fff, -1px 1px 0 #fff, 1px 1px 0 #fff; }
+  .lbl.city { font-size:17px; font-weight:800; }
+  .lbl.town { font-size:15px; }
+  .lbl.village, .lbl.hamlet { font-size:12px; font-weight:500; }
+  .dot { display:block; width:6px; height:6px; margin:0 auto 2px; border-radius:50%; background:#c0392b; }
+  .city .dot { width:10px; height:10px; }
+  #bar { position:absolute; z-index:1000; top:calc(env(safe-area-inset-top,0px) + 10px); left:10px; right:10px;
+         display:flex; gap:8px; }
+  #q { flex:1; padding:10px 12px; font-size:16px; border:0; border-radius:10px; box-shadow:0 1px 6px #0004; }
+  button { padding:10px 14px; font-size:15px; border:0; border-radius:10px; background:#fff; box-shadow:0 1px 6px #0004; }
+  #status { position:absolute; z-index:1000; bottom:calc(env(safe-area-inset-bottom,0px) + 10px); left:10px;
+            background:#fffc; padding:4px 8px; border-radius:8px; font:12px system-ui; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="bar">
+  <input id="q" type="search" placeholder="گەڕان بە ناوی شوێن…">
+  <button id="lang">سۆرانی</button>
+</div>
+<div id="status"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const map = L.map('map', { zoomControl:false }).setView([36.5, 43.5], 6);
+L.control.zoom({ position:'bottomleft' }).addTo(map);
+
+// نەخشەی بێ ناو: ناوەکان لە خوارەوە بە کوردی دەخرێنە سەری
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+  maxZoom: 16, attribution: 'Tiles © Esri; place data © OpenStreetMap'
+}).addTo(map);
+
+let lang = 'ckb';                 // ckb = سۆرانی ، ku = کرمانجی
+const cache = new Map();          // id -> place
+const layer = L.layerGroup().addTo(map);
+const statusEl = document.getElementById('status');
+
+// کام جۆرە شوێنانە لە کام زووم دەردەکەون
+function typesForZoom(z) {
+  if (z < 7)  return ['city'];
+  if (z < 9)  return ['city','town'];
+  if (z < 11) return ['city','town','village'];
+  return ['city','town','village','hamlet'];
+}
+
+function nameOf(t) {
+  return (lang === 'ckb' ? (t['name:ckb'] || t['name:ku']) : (t['name:ku'] || t['name:ckb']))
+         || t['name:ar'] || t['name:fa'] || t['name:tr'] || t.name || '';
+}
+
+const servers = ['https://overpass-api.de/api/interpreter',
+                 'https://overpass.private.coffee/api/interpreter',
+                 'https://overpass.kumi.systems/api/interpreter'];
+
+async function load() {
+  const z = map.getZoom();
+  const b = map.getBounds();
+  const types = typesForZoom(z);
+  const bbox = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].join(',');
+  const q = `[out:json][timeout:25];node["place"~"^(${types.join('|')})$"]["name"](${bbox});out body 800;`;
+  statusEl.textContent = 'خەریکی بارکردنە…';
+  let lastErr = '';
+  let ok = false;
+  for (const s of servers) {
+    try {
+      const r = await fetch(s + '?data=' + encodeURIComponent(q));
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      j.elements.forEach(e => cache.set(e.id, { id:e.id, lat:e.lat, lon:e.lon, type:e.tags.place, tags:e.tags }));
+      ok = true;
+      break;
+    } catch (e) { lastErr = String(e.message || e); }
+  }
+  statusEl.textContent = ok ? '' : 'کێشە لە بارکردنی ناوەکان (' + lastErr + ') — نەخشەکە زووم بکە بۆ دووبارە هەوڵدان';
+  render();
+}
+
+function render() {
+  layer.clearLayers();
+  const b = map.getBounds().pad(0.1);
+  const types = typesForZoom(map.getZoom());
+  let n = 0;
+  for (const p of cache.values()) {
+    if (n > 600) break;
+    if (!types.includes(p.type) || !b.contains([p.lat, p.lon])) continue;
+    const nm = nameOf(p.tags);
+    if (!nm) continue;
+    L.marker([p.lat, p.lon], {
+      icon: L.divIcon({ className:'lbl ' + p.type, iconSize:[0,0],
+        html:`<span class="dot"></span>${nm.replace(/</g,'&lt;')}` })
+    }).addTo(layer);
+    n++;
+  }
+}
+
+let timer;
+map.on('moveend', () => { clearTimeout(timer); timer = setTimeout(load, 400); });
+load();
+
+document.getElementById('lang').onclick = e => {
+  lang = lang === 'ckb' ? 'ku' : 'ckb';
+  e.target.textContent = lang === 'ckb' ? 'سۆرانی' : 'Kurmancî';
+  render();
+};
+
+// گەڕان
+document.getElementById('q').addEventListener('keydown', async e => {
+  if (e.key !== 'Enter') return;
+  const v = e.target.value.trim();
+  if (!v) return;
+  const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(v));
+  const j = await r.json();
+  if (j[0]) map.setView([+j[0].lat, +j[0].lon], 11);
+  else statusEl.textContent = 'نەدۆزرایەوە';
+  e.target.blur();
+});
+</script>
+</body>
+</html>
